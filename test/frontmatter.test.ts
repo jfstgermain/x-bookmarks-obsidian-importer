@@ -36,12 +36,12 @@ test('strings containing YAML syntax are quoted', () => {
 
 test('arrays are encoded inline', () => {
   assert.equal(
-    serialiseFrontmatter({ topics: [] }).includes('topics: []'),
+    serialiseFrontmatter({ tags: [] }).includes('tags: []'),
     true,
     'empty list stays a list, not an empty string',
   );
   assert.equal(
-    serialiseFrontmatter({ topics: ['ai', 'obsidian'] }).includes('topics: [ai, obsidian]'),
+    serialiseFrontmatter({ tags: ['ai', 'obsidian'] }).includes('tags: [ai, obsidian]'),
     true,
   );
 });
@@ -52,7 +52,7 @@ test('frontmatter round-trips through the parser', () => {
     url: 'https://x.com/janedoe/status/1234567890',
     handle: '@janedoe',
     published: '2026-03-14',
-    topics: ['ai', 'agents'],
+    tags: ['ai', 'agents'],
     count: 3,
   };
   const note = composeNote(frontmatter, 'Hello\n');
@@ -73,7 +73,7 @@ test('merge refreshes managed keys but never touches user-owned ones', () => {
     url: 'https://old',
     handle: '@a',
     status: 'kept',
-    topics: ['ai'],
+    tags: ['ai'],
     myKey: 'mine',
   };
   const generated = {
@@ -82,18 +82,18 @@ test('merge refreshes managed keys but never touches user-owned ones', () => {
     handle: '@a',
     quoted: 'https://quote',
     status: 'inbox',
-    topics: [],
+    tags: [],
   };
 
   const merged = mergeFrontmatter(existing, generated, {
-    managedKeys: ['id', 'url', 'handle', 'quoted', 'status', 'topics'],
-    createOnlyKeys: ['status', 'topics'],
+    managedKeys: ['id', 'url', 'handle', 'quoted', 'status', 'tags'],
+    createOnlyKeys: ['status', 'tags'],
   });
 
   assert.equal(merged.url, 'https://new', 'managed key refreshed');
   assert.equal(merged.quoted, 'https://quote', 'new managed key added');
   assert.equal(merged.status, 'kept', 'user triage status preserved');
-  assert.deepEqual(merged.topics, ['ai'], 'user topics preserved');
+  assert.deepEqual(merged.tags, ['ai'], 'user tags preserved');
   assert.equal(merged.myKey, 'mine', 'unknown user key preserved');
 });
 
@@ -108,10 +108,10 @@ test('merge drops managed keys the generator no longer emits', () => {
 });
 
 test('create-only values are seeded when absent', () => {
-  const merged = mergeFrontmatter(null, { id: '1', status: 'inbox', topics: [] }, {
+  const merged = mergeFrontmatter(null, { id: '1', status: 'inbox', tags: [] }, {
     managedKeys: ['id'],
-    createOnlyKeys: ['status', 'topics'],
+    createOnlyKeys: ['status', 'tags'],
   });
   assert.equal(merged.status, 'inbox');
-  assert.deepEqual(merged.topics, []);
+  assert.deepEqual(merged.tags, []);
 });

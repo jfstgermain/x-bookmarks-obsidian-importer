@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
-import { dateFromPostId, normaliseHandle, titleFromText } from '../src/util.ts';
+import { dateFromPostId, normaliseHandle, normaliseTag, titleFromText } from '../src/util.ts';
 import type { RawPost } from '../src/db.ts';
 import { buildNote } from '../src/render.ts';
 
@@ -29,9 +29,10 @@ function makePost(overrides: Partial<RawPost> = {}): RawPost {
   } as RawPost;
 }
 
-test('filename is date - handle - title', () => {
+test('filename is date - title, without the handle', () => {
   const note = buildNote(makePost(), [], { addedDate: '2026-10-18' });
-  assert.equal(note.filename, '2026-03-14 - @janedoe - How to build reliable agents');
+  assert.equal(note.filename, '2026-03-14 - How to build reliable agents');
+  assert.equal(note.filename.includes('@janedoe'), false, 'the handle already lives in frontmatter');
 });
 
 test('filename strips URLs and unsafe characters', () => {
@@ -51,7 +52,7 @@ test('frontmatter carries provenance and defaults', () => {
   assert.equal(note.frontmatter.added, '2026-10-18');
   assert.equal(note.frontmatter.kind, 'post');
   assert.equal(note.frontmatter.status, 'inbox');
-  assert.deepEqual(note.frontmatter.topics, []);
+  assert.deepEqual(note.frontmatter.tags, []);
   assert.equal('thread' in note.frontmatter, false, 'no thread link when post starts the thread');
 });
 
@@ -200,4 +201,58 @@ test('post id timestamps decode as a fallback', () => {
   const date = dateFromPostId('1234567890123456789');
   assert.ok(date instanceof Date);
   assert.ok(date!.getUTCFullYear() >= 2010 && date!.getUTCFullYear() <= 2030);
+});
+
+test('hashtags in the source text are escaped so Obsidian does not read them as tags', () => {
+  const note = buildNote(
+    makePost({
+      full_text: 'Shipped PR #174 and Issue #1397 for #AI users. #174，直接塞进了默认开启的',
+    }),
+    [],
+    { addedDate: '2026-10-18' },
+  );
+  assert.match(note.body, /PR \\#174 and Issue \\#1397 for \\#AI users/);
+  assert.match(note.body, /\\#174，直接塞进了/);
+  assert.equal(/(?<![\\\w])#\d/.test(note.body), false, 'no bare numeric tag survives');
+});
+
+test('escaping leaves headings, code and urls alone', () => {
+  const note = buildNote(
+    makePost({
+      full_text: '## Real heading\n\n```\nnpm run #build\n```\n\nUse `#tag` literally.\n\nSee https://x.com/a/status/1#reply',
+    }),
+    [],
+    { addedDate: '2026-10-18' },
+  );
+  assert.match(note.body, /^## Real heading/m, 'headings stay headings');
+  assert.match(note.body, /\nnpm run #build\n/, 'fenced code is untouched');
+  assert.match(note.body, /`#tag`/, 'inline code is untouched');
+  assert.match(note.body, /status\/1#reply/, 'url fragments are not escaped');
+});
+
+test('a translated note escapes hashtags too', () => {
+  const note = buildNote(
+    makePost({
+      lang: 'zh',
+      full_text: '原文 #174',
+      translation_lang: 'en',
+      translation_text: 'Translated #174 text',
+    }),
+    [],
+    { addedDate: '2026-10-18' },
+  );
+  assert.match(note.body, /^Translated \\#174 text/);
+  assert.match(note.body, /## Original text \(Chinese\)\n\n原文 \\#174/);
+  assert.deepEqual(note.frontmatter.tags, []);
+  assert.equal(note.frontmatter.translation, 'en');
+});
+
+test('tag normalisation keeps English slugs and rejects the rest', () => {
+  assert.equal(normaliseTag('#AI'), 'ai');
+  assert.equal(normaliseTag('  Dev Tools '), 'dev-tools');
+  assert.equal(normaliseTag('obsidian_pkm'), 'obsidian-pkm');
+  assert.equal(normaliseTag('#174'), null);
+  assert.equal(normaliseTag('用户'), null);
+  assert.equal(normaliseTag('#'), null);
+  assert.equal(normaliseTag(''), null);
 });

@@ -89,6 +89,61 @@ export function normaliseHandle(handle: string | undefined | null): string {
   return bare ? `@${bare}` : 'unknown';
 }
 
+/**
+ * Escape `#` sequences so Obsidian does not read them as tags.
+ *
+ * Posts are full of `PR #174`, `Issue #1397`, `#AI` and Chinese `#174，直接…`; Obsidian turns every one
+ * of those into a tag, so a couple of hundred notes quietly pollute the tag pane (and the tags in
+ * Notebook Navigator) with numbers and CJK fragments. Headings and fenced/inline code are left alone,
+ * because there a `#` is markdown, not a tag.
+ */
+export function escapeHashTags(markdown: string): string {
+  if (!markdown.includes('#')) return markdown;
+
+  let inFence = false;
+  return markdown
+    .split('\n')
+    .map((line) => {
+      if (/^\s*(?:```|~~~)/.test(line)) {
+        inFence = !inFence;
+        return line;
+      }
+      if (inFence) return line;
+      if (/^\s{0,3}#{1,6}\s/.test(line)) return line; // a real markdown heading
+
+      // Protect inline code spans, then escape every tag-looking `#` outside them.
+      return line
+        .split(/(`[^`]*`)/)
+        .map((part, index) =>
+          index % 2 === 1
+            ? part
+            : part.replace(/(?<![\p{L}\p{N}_&/\\])#(?=[\p{L}\p{N}])/gu, '\\#'),
+        )
+        .join('');
+    })
+    .join('\n');
+}
+
+/**
+ * Canonical form of a tag: lowercase, hyphenated, ASCII slug, no leading `#`.
+ * Returns null for anything that cannot become one, so callers can reject it instead of writing
+ * a numeric or non-English tag into the vault.
+ */
+export function normaliseTag(raw: string): string | null {
+  const cleaned = String(raw ?? '')
+    .trim()
+    .replace(/^#+/, '')
+    .toLowerCase()
+    .replace(/[\s_]+/g, '-')
+    .replace(/[^a-z0-9-]/g, '')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '');
+  if (!cleaned) return null;
+  // Obsidian rejects or ignores tags with no letters (`#174`), and we want an English vocabulary.
+  if (!/[a-z]/.test(cleaned)) return null;
+  return cleaned;
+}
+
 /** Canonical public URL for a post id + handle. */
 export function postUrl(handle: string, id: string): string {
   const bare = (handle || '').replace(/^@+/, '') || 'i';

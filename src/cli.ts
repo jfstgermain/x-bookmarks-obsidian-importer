@@ -30,6 +30,12 @@ import { log, setVerbose } from './log.ts';
 import { downloadAllMedia, pendingMediaCount } from './media.ts';
 import { buildVaultIndex, renderAll } from './render.ts';
 import { applyPlan, buildDigest, describeApply, readPlan } from './triage.ts';
+import {
+  applyTranslations,
+  describeTranslationApply,
+  pendingTranslations,
+  readTranslationPlan,
+} from './translate.ts';
 import { buildAuthorNotes, writeBases } from './views.ts';
 import { writeFileAtomic } from './vault-io.ts';
 import { writeVaultDocs } from './vault-docs.ts';
@@ -49,6 +55,7 @@ Commands:
   all       sync + render + views
   digest    Print a compact JSON digest of notes awaiting triage
   triage    Apply a topic/status plan and file notes into Library/<year>/
+  translate List notes in languages you do not read, or apply a translation plan
   reingest  Replay archived API pages (free) and re-render notes
   status    Show what has been imported
 
@@ -75,6 +82,8 @@ sync options:
 render options:
   --limit <n>        Only render n pending notes (triage a backlog in batches)
   --force            Overwrite note bodies even if you edited them
+  --all              Re-render every post, not just pending ones (used by the filename
+                     migration that drops the @handle from note names)
 
 digest options:
   --folder <name>    Folder to digest (default: Inbox)
@@ -82,10 +91,16 @@ digest options:
   --limit <n>        Cap the number of entries
 
 triage options:
-  --plan <file>      JSON plan: [{ "id": "...", "topics": ["..."] }, ...]
+  --plan <file>      JSON plan: [{ "id": "...", "tags": ["..."] }, ...]
   --into <target>    'library' files triaged notes into Library/<year>/
   --status <name>    Status to stamp (default: kept)
   --dry-run          Report what would change without writing
+
+translate options:
+  --out <file>       Write the list of notes needing translation (JSON) instead of stdout
+  --plan <file>      Apply a translation plan: [{ "id": "...", "lang": "en", "text": "..." }]
+  --limit <n>        Cap the number of notes listed
+  --dry-run          With --plan: report what would be stored without writing
 `;
 
 type Args = { command: string; flags: Map<string, string | true> };
@@ -198,9 +213,10 @@ async function main(): Promise<void> {
       const summary = renderAll(db, config, {
         limit: flagNumber(args, 'limit'),
         force: flagOn(args, 'force'),
+        all: flagOn(args, 'all'),
       });
       log.ok(
-        `render: ${summary.created} created · ${summary.updated} updated · ${summary.unchanged} unchanged · ${summary.bodyPreserved} kept your edits · ${summary.errors} errors`,
+        `render: ${summary.created} created · ${summary.updated} updated · ${summary.renamed} renamed · ${summary.migratedTags} tags migrated · ${summary.unchanged} unchanged · ${summary.bodyPreserved} kept your edits · ${summary.errors} errors`,
       );
       return;
     }
@@ -217,7 +233,7 @@ async function main(): Promise<void> {
       const config = configFrom(args);
       const db = openDb(ensureDataDirs().dbFile);
       const summary = renderAll(db, config, { limit: flagNumber(args, 'limit') });
-      log.ok(`render: ${summary.created} created · ${summary.updated} updated`);
+      log.ok(`render: ${summary.created} created · ${summary.updated} updated · ${summary.renamed} renamed · ${summary.migratedTags} tags migrated`);
       log.ok(formatViews(config, db));
       return;
     }
@@ -262,6 +278,49 @@ async function main(): Promise<void> {
       return;
     }
 
+    case 'translate': {
+      const config = configFrom(args);
+      ensureVaultLayout(config);
+      const dataPaths = ensureDataDirs();
+      const db = openDb(dataPaths.dbFile);
+      const planFile = flagString(args, 'plan');
+
+      if (planFile) {
+        const entries = readTranslationPlan(absolutePath(planFile));
+        const target = (flagString(args, 'lang') ?? config.translateTo).toLowerCase();
+        if (flagOn(args, 'dry-run')) {
+          const wouldApply = entries.filter((entry) => entry.text && (!entry.lang || entry.lang === target));
+          log.ok(
+            `dry run: ${wouldApply.length} of ${entries.length} entries would be stored as ${target}`,
+          );
+          return;
+        }
+        const summary = applyTranslations(db, entries, target);
+        log.ok(`translate: ${describeTranslationApply(summary)}`);
+        if (summary.unknownIds.length) {
+          log.warn(`ids not in the database: ${summary.unknownIds.slice(0, 5).join(', ')}`);
+        }
+        if (summary.wrongLang.length) {
+          log.warn(`entries in another language, not stored: ${summary.wrongLang.slice(0, 5).join(', ')}`);
+        }
+        log.step(`next: node src/cli.ts render   (writes the Translation section into the notes)`);
+        return;
+      }
+
+      const targets = pendingTranslations(config, db, flagNumber(args, 'limit'));
+      const json = JSON.stringify(targets, null, 2);
+      const out = flagString(args, 'out');
+      if (out) {
+        writeFileAtomic(absolutePath(out), json);
+        log.ok(`translate: ${targets.length} notes to translate → ${absolutePath(out)}`);
+      } else {
+        log.info(json);
+      }
+      const languages = [...new Set(targets.map((target) => target.lang))].sort();
+      if (out && languages.length) log.step(`languages: ${languages.join(', ')}`);
+      return;
+    }
+
     case 'reingest': {
       const config = configFrom(args);
       ensureVaultLayout(config);
@@ -275,7 +334,7 @@ async function main(): Promise<void> {
       log.ok(`reingest: ${replay.posts} posts from ${replay.pages} archived page(s) — no API cost`);
       const summary = renderAll(db, config, {});
       log.ok(
-        `render: ${summary.created} created · ${summary.updated} updated · ${summary.bodyPreserved} kept your edits · ${summary.errors} errors`,
+        `render: ${summary.created} created · ${summary.updated} updated · ${summary.renamed} renamed · ${summary.migratedTags} tags migrated · ${summary.bodyPreserved} kept your edits · ${summary.errors} errors`,
       );
       return;
     }

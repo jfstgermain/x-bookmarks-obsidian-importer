@@ -45,6 +45,13 @@ export type Config = {
   downloadMedia: boolean;
   /** Also download mp4 variants (large; off by default). */
   downloadVideo: boolean;
+  /**
+   * Languages you read as-is. Notes in any other language are candidates for translation; the
+   * originals always stay in the body, so this never hides what the author actually wrote.
+   */
+  nativeLangs: string[];
+  /** Target language for `translate`. */
+  translateTo: string;
 };
 
 export type Paths = {
@@ -66,6 +73,8 @@ const DEFAULTS: Omit<Config, 'vaultPath'> = {
   maxResults: 100,
   downloadMedia: true,
   downloadVideo: false,
+  nativeLangs: ['en', 'fr'],
+  translateTo: 'en',
 };
 
 export function expandHome(input: string): string {

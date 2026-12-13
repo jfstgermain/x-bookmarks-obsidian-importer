@@ -23,9 +23,9 @@ the notes — nothing here needs to be maintained by hand.
 
 ![[Authors.base#By author]]
 
-## By topic
+## By tag
 
-![[Topics.base#Kept by year]]
+![[Tags.base#Kept by year]]
 
 ## Waiting to be triaged
 
@@ -53,21 +53,22 @@ the importer owns \`data/bookmarks.db\` and rewrites notes from it.
 |---|---|---|
 | \`id\` | importer | X post id. The join key — never change it. |
 | \`url\` | importer | Canonical \`x.com\` link. |
-| \`handle\`, \`author\` | importer | Author handle (\`@name\`) and display name. |
+| \`handle\`, \`author\` | importer | Author handle (\`@name\`) and display name. The handle is not repeated in filenames; note names are \`YYYY-MM-DD - <title>\`. |
 | \`published\` | importer | Post creation date (\`YYYY-MM-DD\`). |
 | \`added\` | importer | When the importer first saw this bookmark. X exposes no bookmark timestamp, so this is an import date, not a save date. |
 | \`lang\` | importer | Detected language, omitted when X reports \`zxx\`/\`und\`. |
 | \`kind\` | importer | \`post\`, \`quote\`, \`retweet\`, \`reply\` or \`article\`. |
 | \`thread\`, \`quoted\`, \`article\` | importer | Related URLs, when present. |
 | \`media\` | importer | Attachment types (\`image\`, \`video\`, \`animated_gif\`). |
+| \`translation\` | importer | Present when an English rendering exists. The note body is then the English text and the source sits in a \`## Original text (<language>)\` section at the end. |
 | \`status\` | **you** | \`inbox\` → \`kept\` or \`dropped\`. Set once at import, never touched again. |
-| \`topics\` | **you** | Lowercase slugs, 1–2 per note. This is what makes the vault searchable by subject. |
+| \`tags\` | **you** | English lowercase slugs, 1–2 per note, from \`TAGS.md\`. They show up in Obsidian's tag pane and in Notebook Navigator. |
 | \`summary\` | **you** | Optional one-liner. |
 
 ## Triaging
 
-Triaging (status + topics) is driven by the **x-bookmarks-triage skill**, which encodes the procedure
-and the controlled vocabulary in ~/dev/x-bookmarks-obsidian-importer/TOPICS.md. Load the skill; do
+Triaging (status + tags) is driven by the **x-bookmarks-triage skill**, which encodes the procedure
+and the controlled vocabulary in ~/dev/x-bookmarks-obsidian-importer/TAGS.md. Load the skill; do
 not improvise a taxonomy. If the skill is unavailable, the loop is:
 
     cd ~/dev/x-bookmarks-obsidian-importer
@@ -76,15 +77,30 @@ not improvise a taxonomy. If the skill is unavailable, the loop is:
     node src/cli.ts triage --plan plan.json --status kept --into library
     node src/cli.ts views
 
-Rules that matter from inside the vault: topics come only from TOPICS.md (1-2 per note), status
+Rules that matter from inside the vault: tags come only from TAGS.md (1-2 per note), status
 only moves inbox -> kept/dropped, unsorted is reserved for notes with no readable content, and never
 edit a body the importer generated.
+
+## Translating
+
+Notes in a language outside \`nativeLangs\` (default English and French) are rewritten in English.
+The English text is the note: it is the body, it is what the filename is built from, and it is what
+the triage digest shows you. The source text is preserved verbatim at the end of the
+note, together with the source article if there is one. Long originals — every translated article,
+and any source over ~600 characters — are wrapped in a collapsed callout
+(\`> [!quote]- Original text (<language>)\`) so the English reads first and the source is one click
+away; short originals stay open under a plain \`## Original text\` heading.
+
+The translation is stored in SQLite, so it survives every re-render. Do not hand-edit either the
+English body or the original section: the next render overwrites both, and re-applying a translation
+replaces it wholesale.
 
 ## Rules
 
 - Add your thinking under \`## My notes\`. The importer replaces only the generated section and
   preserves the body of any note you have edited.
-- Do not add \`#tags\`; use the \`topics\` property so Bases can filter on it.
+- Do not sprinkle \`#tags\` into the body; the importer escapes any \`#\` it renders so source text
+  cannot pollute the tag pane. Subject tags live in the \`tags\` property.
 - Do not delete \`05_Attachments/\` files by hand — the database will still reference them.
 - Moving or renaming a note is safe: the importer finds notes by \`id\`, not path.
 - Long-form X Articles keep their full body under \`## Full article\`, so a note can be thousands of

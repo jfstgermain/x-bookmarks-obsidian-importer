@@ -96,11 +96,11 @@ test('first render creates one note in Inbox with the expected schema', () => {
     assert.equal(summary.created, 1);
 
     const path = noteFile(vaultPath, '111');
-    assert.equal(path, join(vaultPath, 'Inbox', '2026-03-14 - @janedoe - Reliability beats cleverness.md'));
+    assert.equal(path, join(vaultPath, 'Inbox', '2026-03-14 - Reliability beats cleverness.md'));
 
     const { frontmatter, body } = splitFrontmatter(readFileSync(path, 'utf8'));
     assert.equal(frontmatter?.status, 'inbox');
-    assert.deepEqual(frontmatter?.topics, []);
+    assert.deepEqual(frontmatter?.tags, []);
     assert.equal(frontmatter?.published, '2026-03-14');
     assert.equal(frontmatter?.handle, '@janedoe');
     assert.match(body, /Reliability beats cleverness/);
@@ -169,7 +169,7 @@ test('user edits to the body survive a re-sync, frontmatter still refreshes', ()
   }
 });
 
-test('triage state and topics are never overwritten by the importer', () => {
+test('triage state and tags are never overwritten by the importer', () => {
   const { vaultPath, db, config, cleanup } = setup();
   try {
     const run = startRun(db);
@@ -179,7 +179,7 @@ test('triage state and topics are never overwritten by the importer', () => {
     const path = noteFile(vaultPath, '111');
     const content = readFileSync(path, 'utf8')
       .replace('status: inbox', 'status: kept')
-      .replace('topics: []', 'topics: [reliability, engineering]');
+      .replace('tags: []', 'tags: [reliability, engineering]');
     writeFileSync(path, content, 'utf8');
 
     upsertPost(db, post({ fullText: 'edited text' }), {}, run);
@@ -187,7 +187,7 @@ test('triage state and topics are never overwritten by the importer', () => {
 
     const { frontmatter } = splitFrontmatter(readFileSync(path, 'utf8'));
     assert.equal(frontmatter?.status, 'kept');
-    assert.deepEqual(frontmatter?.topics, ['reliability', 'engineering']);
+    assert.deepEqual(frontmatter?.tags, ['reliability', 'engineering']);
   } finally {
     cleanup();
   }
@@ -211,6 +211,76 @@ test('a moved or renamed note is found by id, never duplicated', () => {
 
     assert.equal(readdirSync(join(vaultPath, 'Inbox')).length, 0, 'no duplicate created in Inbox');
     assert.match(readFileSync(moved, 'utf8'), /Reliability beats cleverness/);
+  } finally {
+    cleanup();
+  }
+});
+
+test('a legacy `date - @handle - title` note is renamed to drop the handle', () => {
+  const { vaultPath, db, config, cleanup } = setup();
+  try {
+    const run = startRun(db);
+    upsertPost(db, post(), {}, run);
+    renderAll(db, config);
+
+    // Simulate a vault written by an older version: put the file back under the old name.
+    const current = noteFile(vaultPath, '111');
+    const legacyName = '2026-03-14 - @janedoe - Reliability beats cleverness.md';
+    const legacy = join(vaultPath, 'Inbox', legacyName);
+    renameSync(current, legacy);
+    db.prepare('UPDATE posts SET note_path = ?, dirty = 1 WHERE id = ?').run(
+      join('Inbox', legacyName),
+      '111',
+    );
+
+    const summary = renderAll(db, config);
+    assert.equal(summary.renamed, 1);
+    assert.equal(existsSync(legacy), false, 'old handle-named file is gone');
+    assert.equal(noteFile(vaultPath, '111'), join(vaultPath, 'Inbox', '2026-03-14 - Reliability beats cleverness.md'));
+  } finally {
+    cleanup();
+  }
+});
+
+test('a note the user renamed by hand keeps its name', () => {
+  const { vaultPath, db, config, cleanup } = setup();
+  try {
+    const run = startRun(db);
+    upsertPost(db, post(), {}, run);
+    renderAll(db, config);
+
+    const path = noteFile(vaultPath, '111');
+    const renamed = join(vaultPath, 'Inbox', '2026-03-14 - @janedoe - My own title.md');
+    renameSync(path, renamed);
+
+    const summary = renderAll(db, { ...config });
+    assert.equal(summary.renamed, 0, 'the importer does not fight a user-chosen name');
+    assert.equal(existsSync(renamed), true);
+  } finally {
+    cleanup();
+  }
+});
+
+test('same-day posts with the same title do not collide', () => {
+  const { vaultPath, db, config, cleanup } = setup();
+  try {
+    const run = startRun(db);
+    upsertPost(db, post(), {}, run);
+    upsertPost(
+      db,
+      post({ id: '222', url: 'https://x.com/other/status/222', handle: '@other' }),
+      {},
+      run,
+    );
+    const summary = renderAll(db, config);
+    assert.equal(summary.created, 2);
+
+    const names = readdirSync(join(vaultPath, 'Inbox')).sort();
+    assert.equal(names.length, 2, 'both notes exist');
+    assert.deepEqual(names, [
+      '2026-03-14 - Reliability beats cleverness - 222.md',
+      '2026-03-14 - Reliability beats cleverness.md',
+    ]);
   } finally {
     cleanup();
   }
@@ -267,7 +337,7 @@ test('authors below the index threshold get no file and no wikilink', () => {
     );
 
     const body = readFileSync(
-      join(vaultPath, 'Inbox', '2026-03-14 - @janedoe - Reliability beats cleverness.md'),
+      join(vaultPath, 'Inbox', '2026-03-14 - Reliability beats cleverness.md'),
       'utf8',
     );
     assert.equal(body.includes('[['), false, 'no wikilinks at all in the body');
@@ -321,6 +391,29 @@ test('base views and vault docs are valid and only written once', () => {
     const second = writeVaultDocs(config);
     assert.equal(second.created.length, 0, 'existing docs are not clobbered');
     assert.equal(second.skipped.length, 2);
+  } finally {
+    cleanup();
+  }
+});
+
+test('a legacy `topics` property is migrated to `tags` on render', () => {
+  const { vaultPath, db, config, cleanup } = setup();
+  try {
+    const run = startRun(db);
+    upsertPost(db, post(), {}, run);
+    renderAll(db, config);
+
+    const path = noteFile(vaultPath, '111');
+    const legacy = readFileSync(path, 'utf8').replace('tags: []', 'topics: [ai-agents, finance]');
+    writeFileSync(path, legacy, 'utf8');
+    db.prepare('UPDATE posts SET dirty = 1 WHERE id = ?').run('111');
+
+    const summary = renderAll(db, config);
+    assert.equal(summary.migratedTags, 1);
+
+    const { frontmatter } = splitFrontmatter(readFileSync(path, 'utf8'));
+    assert.deepEqual(frontmatter?.tags, ['ai-agents', 'finance']);
+    assert.equal('topics' in (frontmatter ?? {}), false);
   } finally {
     cleanup();
   }
