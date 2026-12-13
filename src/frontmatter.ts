@@ -86,7 +86,7 @@ export function composeNote(frontmatter: Frontmatter, body: string): string {
  *
  * - Keys listed in `managedKeys` are owned by the importer and get refreshed.
  * - Keys listed in `createOnlyKeys` are seeded once and then belong to the user
- *   (that is how `status` and `topics` survive every re-sync).
+ *   (that is how `status` and `tags` survive every re-sync).
  * - Anything else the user added is preserved untouched.
  */
 export function mergeFrontmatter(

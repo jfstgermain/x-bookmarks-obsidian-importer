@@ -1,17 +1,24 @@
-# Topic vocabulary
+# Tag vocabulary
 
-The controlled vocabulary for the `topics` property. **A model triaging this vault must tag from
-this list and nothing else.** Consistency across sessions matters more than the perfect label: a tag
-used twice is useful, a tag used once is noise.
+The controlled vocabulary for the `tags` property, and the only tags this vault may contain. **A model
+triaging this vault must tag from this list and nothing else.** Consistency across sessions matters
+more than the perfect label: a tag used twice is useful, a tag used once is noise.
+
+Tags are written into frontmatter, so Obsidian's tag pane and Notebook Navigator list them. They are
+deliberately **English, lowercase and hyphenated** whether or not the note itself is in English: a
+Chinese note about Docker still carries `dev-tools`.
 
 Rules:
 
-- **1–2 topics per note.** One is normal. Two when a note genuinely spans two lanes (e.g. an AI-agent
+- **1–2 tags per note.** One is normal. Two when a note genuinely spans two lanes (e.g. an AI-agent
   post that is really about business). Three is almost always wrong.
-- **Lowercase slugs**, hyphenated. No capitals, no spaces, no `#`.
+- **Lowercase ASCII slugs**, hyphenated. No capitals, no spaces, no `#`, no digits-only, no
+  non-English. `normaliseTag` enforces this: `#AI` becomes `ai`, `#174` and `用户` are rejected.
 - **Never edit a tag to "improve" it** once applied. Add a second tag instead, or leave it.
-- To add a new topic: propose it to the user with three example notes and wait for approval, then add
+- To add a new tag: propose it to the user with three example notes and wait for approval, then add
   it here in the same change. Do not invent silently, even if it feels obvious.
+- Hashtags that appear *inside* a post (`PR #174`, `#AI`, `#cdnpoli`) are text, not vocabulary. The
+  renderer escapes them so they never enter the tag pane.
 
 | Slug | Use for | Do not use for |
 |---|---|---|

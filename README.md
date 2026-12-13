@@ -25,9 +25,10 @@ OAuth 2.0 token you can revoke from your X account at any time.
 2. **Every page of raw API JSON is archived** under `data/raw/` before parsing, so a rendering bug
    never costs you API spend.
 3. **Re-rendering is idempotent.** Notes are matched on the post `id`, never on filename or path, so
-   moving or renaming a note is safe.
+   moving or renaming a note is safe. Note names are `YYYY-MM-DD - <title>`; the author handle lives
+   only in the `handle` property, and a translated note takes its English title.
 4. **Your edits win.** The importer refreshes its own frontmatter keys and replaces the generated
-   body, but the body of any note you have edited is preserved, and `status` / `topics` / `summary`
+   body, but the body of any note you have edited is preserved, and `status` / `tags` / `summary`
    are yours from the moment the note is created.
 5. **Triage, not auto-categorisation.** Bookmarks arrive as `status: inbox`; you promote them to
    `kept` or `dropped`. Sorting 5,000 posts by an LLM produces an archive you still never read.
@@ -96,10 +97,12 @@ Then open the `X` vault in Obsidian and start at `00 Dashboard.md`.
 | `auth --client-id <id>` | OAuth 2.0 PKCE authorisation; stores refreshable tokens |
 | `doctor` | Node version, vault, scopes, credential refresh, API reachability |
 | `sync` | Fetch bookmarks → SQLite → `data/raw/`, then download media. Add `--since last` for a cheap top-up |
-| `render` | Database → markdown notes (only notes marked dirty) |
+| `render` | Database → markdown notes (only notes marked dirty; `--all` re-renders every post) |
 | `views` | Regenerate `Bases/*.base` and `Authors/@handle.md` (authors above `authorIndexMinPosts`) |
-| `digest` | Print a compact JSON digest (id, excerpt, current topics) of notes awaiting triage |
-| `triage --plan <file> --into library` | Apply topics/status from a JSON plan and file notes into `Library/<year>/` |
+| `digest` | Print a compact JSON digest (id, excerpt, current tags) of notes awaiting triage |
+| `triage --plan <file> --into library` | Apply tags/status from a JSON plan and file notes into `Library/<year>/` |
+| `translate --out <file>` | List notes whose `lang` is outside `nativeLangs` (default `en`, `fr`) |
+| `translate --plan <file>` | Store translations from a JSON plan; the next `render` writes them into the notes |
 | `reingest` | Replay `data/raw/*.json` through the ingester and re-render — **free**, no API calls |
 | `all` | `sync` + `render` + `views` |
 | `status` | Counts, estimated spend, last sync, triage breakdown |
@@ -130,7 +133,7 @@ thread: https://x.com/janedoe/status/1111111111
 quoted: https://x.com/other/status/999
 media: [photo]
 status: inbox
-topics: []
+tags: []
 ---
 
 Reliability beats cleverness.
@@ -151,9 +154,9 @@ Reliability beats cleverness.
 
 | Property | Owner | Notes |
 |---|---|---|
-| `id`, `url`, `handle`, `author`, `published`, `added`, `lang`, `kind`, `thread`, `quoted`, `article`, `media` | importer | Refreshed on every sync |
+| `id`, `url`, `handle`, `author`, `published`, `added`, `lang`, `kind`, `thread`, `quoted`, `article`, `media`, `translation` | importer | Refreshed on every sync |
 | `status` | you | `inbox` → `kept` / `dropped`. Seeded once, never overwritten |
-| `topics`, `summary` | you | Seeded once, never overwritten |
+| `tags`, `summary` | you | Seeded once, never overwritten |
 
 `added` is **when the importer first saw the bookmark**, not when you bookmarked it — X's API
 returns no bookmark timestamp. It is named `added` rather than `saved` for that reason.
@@ -176,9 +179,21 @@ Folders are deliberately shallow; everything expressive happens through properti
   Rewrite it with `init --vault <path> --force`.
 - `AGENTS.md` — the schema contract, if you point an AI agent at this vault.
 
-Triage loop: open the dashboard → read the queue → add `topics`, set `status: kept`, add notes under
+Triage loop: open the dashboard → read the queue → add `tags`, set `status: kept`, add notes under
 `## My notes`, move the file to `Library/YYYY/`. The importer follows the note by `id`, so moving it
 never breaks anything.
+
+### Note names
+
+Notes are named `YYYY-MM-DD - <title>`: the post date, then the first sentence of the post (capped at
+10 words / 70 chars, URLs and leading `@mentions` stripped). A translated note is named after its
+English title. The author handle is **not** in the filename — it is already your `handle` property,
+and repeating it in 240 filenames is noise.
+
+When two same-day posts reduce to the same title, the second gets ` - <post id>` appended, so nothing
+is ever overwritten. Renames only ever fire on a name the importer itself generated (a legacy
+`YYYY-MM-DD - @handle - <title>`, or a title that changed because a translation arrived); a name you
+changed by hand is left alone.
 
 ## Incremental syncs (`--since`)
 
@@ -216,6 +231,37 @@ node src/cli.ts sync --since 1801234567890123456
   instead of probing the modern names first.
 - Use `--max-pages` / `--limit` to cap a run. `--no-media` skips the CDN downloads.
 
+## Translation
+
+Most of this vault is written in whatever language the author posted in. English and French notes are
+read as-is; everything else gets an English rendering, because a Chinese thread you cannot read is a
+note you will never revisit.
+
+```bash
+node src/cli.ts translate --out /tmp/translate.json   # what needs translating, with its source text
+node src/cli.ts translate --plan data/translation-plans/2026-12-13-en.json   # store it
+node src/cli.ts render                                                        # write it into the notes
+```
+
+How it behaves:
+
+- **English becomes the note.** The translation is the primary body, drives the filename, and is what
+  the triage digest shows you. A Chinese note you cannot skim is a note you never revisit.
+- **The original is never lost.** It moves to the end of the note, verbatim — including the source
+  article and any quote callout — and `translation: en` appears in frontmatter so you can filter on it.
+- **Long originals are folded.** An article, or any source over ~600 characters, becomes a collapsed
+  `> [!quote]- Original text (Chinese)` callout, so a 3,000-character source does not bury the note.
+  Short originals stay open under a plain `## Original text` heading.
+- **The translation lives in SQLite**, not in the markdown. `render --force` can never eat it, and a
+  translation can be redone by re-applying a plan.
+- **Renames stay predictable.** A translated note is renamed once, when the English title arrives; a
+  name you changed by hand is never touched.
+- **Only non-native languages are listed.** `nativeLangs` (default `["en", "fr"]`) decides what is
+  left alone; `zxx`/`und` posts have no language to translate. Change it in
+  `~/.config/x-bookmarks-importer/config.json`.
+- `translate` is local and free — it spends no API credits. The translation itself is written by
+  whatever model you point at the repository (the `x-bookmarks-triage` skill walks through it).
+
 ## Reliability details worth knowing
 
 - **Field-name rename tolerance.** X is migrating `tweet.fields` → `post.fields`,
@@ -226,6 +272,12 @@ node src/cli.ts sync --since 1801234567890123456
 - **Long posts** use `note_post.text` (full text), not the truncated `text`.
 - **Retweets** keep the wrapper's id but render the original content.
 - **Video** is linked, with the poster frame cached. Full mp4s are opt-in via `downloadVideo`.
+- **Translations survive re-renders.** They are stored as columns on the post row, and a post that
+  already has one drops out of the `translate` queue.
+- **`#` in post text is escaped.** `PR #174`, `Issue #1397`, `#AI` and the Chinese `#174，直接…` all
+  look like tags to Obsidian, and a few hundred notes of that quietly fills the tag pane (and
+  Notebook Navigator) with numbers and CJK fragments. Every `#` the renderer emits becomes `\#`,
+  except markdown headings and code spans/blocks, where a `#` is markdown rather than a tag.
 
 ## Scheduling a daily sync
 
@@ -267,7 +319,7 @@ undocumented ritual:
 
 ```
 skills/x-bookmarks-triage/SKILL.md   # the procedure a model follows
-TOPICS.md                            # the controlled vocabulary it must tag from
+TAGS.md                              # the controlled vocabulary it must tag from
 ```
 
 The skill is registered in `~/.pi/agent/settings.json`. Ask for it directly (`/skill:x-bookmarks-triage`)
@@ -275,9 +327,14 @@ or just ask to "triage my new bookmarks" — the description routes it. It encod
 (digest → plan → dry-run → apply → views → report), the hard rules (never invent a tag, never edit a
 note body, never drop without instruction, always dry-run), and the `unsorted` fallback policy.
 
-`TOPICS.md` is what makes tags consistent across sessions and across models: a tag used twice is
-useful, a tag invented per-run is noise. Adding a topic is a deliberate change to that file, not an
+`TAGS.md` is what makes tags consistent across sessions and across models: a tag used twice is
+useful, a tag invented per-run is noise. Adding a tag is a deliberate change to that file, not an
 improvisation mid-batch.
+
+Tags live in frontmatter (`tags: [ai-agents, dev-tools]`), not as `#hashtags` in the body, so they
+appear in Obsidian's tag pane and in Notebook Navigator. They are always English lowercase slugs:
+`triage` normalises what you give it and rejects anything that cannot be one (`#174`, `用户`, `#`).
+Hashtags inside post text are the renderer's problem, and it handles them — see below.
 
 ## Triaging by hand
 
@@ -287,7 +344,7 @@ Still works, and the same primitives:
 # 1. Get a compact digest of everything untriaged
 node src/cli.ts digest --out /tmp/digest.json
 
-# 2. Write a plan: [{ "id": "...", "topics": ["ai-agents", "finance"] }, ...]
+# 2. Write a plan: [{ "id": "...", "tags": ["ai-agents", "finance"] }, ...]
 node src/cli.ts triage --plan plan.json --into library --status kept --dry-run
 node src/cli.ts triage --plan plan.json --into library --status kept
 ```

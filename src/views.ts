@@ -49,7 +49,7 @@ views:
       - handle
       - published
       - formula.age_days
-      - topics
+      - tags
     sort:
       - property: published
         direction: DESC
@@ -79,7 +79,7 @@ views:
       - handle
       - published
       - added
-      - topics
+      - tags
     sort:
       - property: added
         direction: DESC
@@ -89,7 +89,7 @@ views:
       - file.name
       - handle
       - published
-      - topics
+      - tags
     groupBy:
       property: formula.year
       direction: DESC
@@ -135,13 +135,13 @@ views:
         direction: DESC
 `;
 
-const TOPICS_BASE = `# Topic coverage across kept bookmarks.
+const TAGS_BASE = `# Tag coverage across kept bookmarks.
 filters:
   and:
     - 'status == "kept"'
 properties:
-  topics:
-    displayName: Topics
+  tags:
+    displayName: Tags
   handle:
     displayName: Author
 views:
@@ -151,7 +151,7 @@ views:
       - file.name
       - handle
       - published
-      - topics
+      - tags
     sort:
       - property: published
         direction: DESC
@@ -161,12 +161,19 @@ export const BASE_FILES: Array<{ file: string; content: string }> = [
   { file: 'Inbox.base', content: INBOX_BASE },
   { file: 'Library.base', content: LIBRARY_BASE },
   { file: 'Authors.base', content: AUTHORS_BASE },
-  { file: 'Topics.base', content: TOPICS_BASE },
+  { file: 'Tags.base', content: TAGS_BASE },
 ];
+
+/** Bases that were renamed on disk and should not linger next to the current ones. */
+const OBSOLETE_BASES = ['Topics.base'];
 
 /** Write the .base view files, validating each one before it lands. */
 export function writeBases(config: Config): string[] {
   const written: string[] = [];
+  for (const stale of OBSOLETE_BASES) {
+    const absolute = join(config.vaultPath, config.basesDir, stale);
+    if (existsSync(absolute)) unlinkSync(absolute);
+  }
   for (const base of BASE_FILES) {
     try {
       parseYaml(base.content);

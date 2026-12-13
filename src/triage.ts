@@ -4,7 +4,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { Config } from './config.ts';
 import { composeNote, splitFrontmatter, type Frontmatter } from './frontmatter.ts';
 import { buildVaultIndex } from './render.ts';
-import { sanitizeFilename } from './util.ts';
+import { normaliseTag, sanitizeFilename } from './util.ts';
 import { writeFileAtomic } from './vault-io.ts';
 
 /** One row of the compact digest an AI (or a human) needs in order to tag a note. */
@@ -16,7 +16,7 @@ export type DigestEntry = {
   published: string;
   kind: string;
   status: string;
-  topics: string[];
+  tags: string[];
   media: string[];
   excerpt: string;
 };
@@ -60,7 +60,7 @@ export function buildDigest(
       published: String(frontmatter.published ?? ''),
       kind: String(frontmatter.kind ?? 'post'),
       status,
-      topics: Array.isArray(frontmatter.topics) ? frontmatter.topics.map(String) : [],
+      tags: Array.isArray(frontmatter.tags) ? frontmatter.tags.map(String) : [],
       media: Array.isArray(frontmatter.media) ? frontmatter.media.map(String) : [],
       excerpt: excerptOf(entry.body),
     });
@@ -70,7 +70,13 @@ export function buildDigest(
   return options.limit ? entries.slice(0, options.limit) : entries;
 }
 
-export type PlanEntry = { id: string; topics: string[]; summary?: string };
+export type PlanEntry = {
+  id: string;
+  tags: string[];
+  summary?: string;
+  /** Tags dropped because they cannot be an English slug (`#174`, `用户`, `# `). */
+  rejectedTags?: string[];
+};
 
 export type ApplyOptions = {
   /** Status to stamp on every planned note. `null` leaves it untouched. */
@@ -85,10 +91,14 @@ export type ApplySummary = {
   moved: number;
   skipped: number;
   unknownIds: string[];
-  topicCounts: Map<string, number>;
+  rejectedTags: string[];
+  tagCounts: Map<string, number>;
 };
 
-/** Parse a plan file: either `[{id, topics}]` or `{ entries: [...] }`. */
+/**
+ * Parse a plan file: either `[{id, tags}]` or `{ entries: [...] }`. The legacy `topics` key is still
+ * accepted so plans written before the rename keep working.
+ */
 export function readPlan(file: string): PlanEntry[] {
   const parsed = JSON.parse(readFileSync(file, 'utf8')) as unknown;
   const list = Array.isArray(parsed)
@@ -101,12 +111,25 @@ export function readPlan(file: string): PlanEntry[] {
     const item = raw as Record<string, unknown>;
     const id = String(item.id ?? '').trim();
     if (!id) continue;
-    const topics = Array.isArray(item.topics)
-      ? item.topics.map((topic) => String(topic).trim().toLowerCase()).filter(Boolean)
-      : [];
+    const rawTags = Array.isArray(item.tags)
+      ? item.tags
+      : Array.isArray(item.topics)
+        ? item.topics
+        : [];
+    const tags: string[] = [];
+    const rejectedTags: string[] = [];
+    for (const raw of rawTags) {
+      const tag = normaliseTag(String(raw));
+      if (tag) {
+        if (!tags.includes(tag)) tags.push(tag);
+      } else {
+        rejectedTags.push(String(raw));
+      }
+    }
     entries.push({
       id,
-      topics: [...new Set(topics)],
+      tags,
+      rejectedTags,
       summary: item.summary ? String(item.summary) : undefined,
     });
   }
@@ -134,7 +157,8 @@ export function applyPlan(
     moved: 0,
     skipped: 0,
     unknownIds: [],
-    topicCounts: new Map(),
+    rejectedTags: [],
+    tagCounts: new Map(),
   };
 
   for (const entry of plan) {
@@ -154,7 +178,12 @@ export function applyPlan(
     const { frontmatter, body } = splitFrontmatter(content);
     const current: Frontmatter = frontmatter ?? {};
 
-    const updates: Frontmatter = { ...current, topics: entry.topics };
+    for (const rejected of entry.rejectedTags ?? []) {
+      summary.rejectedTags.push(`${entry.id}:${rejected}`);
+    }
+    const updates: Frontmatter = { ...current, tags: entry.tags };
+    delete updates.topics;
+    delete current.topics;
     if (options.status) updates.status = options.status;
     if (entry.summary) updates.summary = entry.summary;
     const merged = updates;
@@ -171,8 +200,8 @@ export function applyPlan(
     if (options.dryRun) {
       summary.updated += 1;
       if (targetPath !== note.path) summary.moved += 1;
-      for (const topic of entry.topics) {
-        summary.topicCounts.set(topic, (summary.topicCounts.get(topic) ?? 0) + 1);
+      for (const tag of entry.tags) {
+        summary.tagCounts.set(tag, (summary.tagCounts.get(tag) ?? 0) + 1);
       }
       continue;
     }
@@ -194,8 +223,8 @@ export function applyPlan(
     }
 
     summary.updated += 1;
-    for (const topic of entry.topics) {
-      summary.topicCounts.set(topic, (summary.topicCounts.get(topic) ?? 0) + 1);
+    for (const tag of entry.tags) {
+      summary.tagCounts.set(tag, (summary.tagCounts.get(tag) ?? 0) + 1);
     }
   }
 
@@ -203,16 +232,17 @@ export function applyPlan(
 }
 
 export function describeApply(summary: ApplySummary, dryRun = false): string {
-  const topics = [...summary.topicCounts.entries()]
+  const tags = [...summary.tagCounts.entries()]
     .sort((a, b) => b[1] - a[1])
-    .map(([topic, count]) => `${topic} (${count})`)
+    .map(([tag, count]) => `${tag} (${count})`)
     .join(', ');
   const bits = [
     `${summary.updated} updated`,
     `${summary.moved} moved`,
     summary.skipped ? `${summary.skipped} skipped` : '',
     summary.unknownIds.length ? `${summary.unknownIds.length} unknown ids` : '',
+    summary.rejectedTags.length ? `${summary.rejectedTags.length} rejected tags` : '',
     dryRun ? 'DRY RUN' : '',
   ].filter(Boolean);
-  return `${bits.join(' · ')}${topics ? `\n  topics: ${topics}` : ''}`;
+  return `${bits.join(' · ')}${tags ? `\n  tags: ${tags}` : ''}`;
 }

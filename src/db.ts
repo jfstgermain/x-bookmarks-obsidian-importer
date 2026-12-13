@@ -109,6 +109,9 @@ CREATE TABLE IF NOT EXISTS posts (
   note_path         TEXT,
   body_hash         TEXT,
   user_edited       INTEGER DEFAULT 0,
+  translation_lang  TEXT,
+  translation_text  TEXT,
+  translated_at     TEXT,
   dirty             INTEGER DEFAULT 1
 );
 
@@ -154,6 +157,9 @@ export function openDb(file: string): DatabaseSync {
   ensureColumn(db, 'posts', 'article_preview', 'TEXT');
   ensureColumn(db, 'posts', 'article_text', 'TEXT');
   ensureColumn(db, 'posts', 'links_json', 'TEXT');
+  ensureColumn(db, 'posts', 'translation_lang', 'TEXT');
+  ensureColumn(db, 'posts', 'translation_text', 'TEXT');
+  ensureColumn(db, 'posts', 'translated_at', 'TEXT');
   return db;
 }
 
@@ -406,12 +412,20 @@ export function finishRun(
   );
 }
 
-export function dirtyPosts(db: DatabaseSync, limit?: number): RawPost[] {
-  const sql = `SELECT * FROM posts WHERE dirty = 1 ORDER BY created_at ASC, id ASC${
-    limit ? ' LIMIT ?' : ''
+/**
+ * Posts awaiting render. `all: true` ignores the dirty flag, which is what the filename migration
+ * needs on a vault whose raw API archive is no longer around.
+ */
+export function dirtyPosts(
+  db: DatabaseSync,
+  options: { limit?: number; all?: boolean } = {},
+): RawPost[] {
+  const where = options.all ? '' : ' WHERE dirty = 1';
+  const sql = `SELECT * FROM posts${where} ORDER BY created_at ASC, id ASC${
+    options.limit ? ' LIMIT ?' : ''
   }`;
   const stmt = db.prepare(sql);
-  const rows = (limit ? stmt.all(limit) : stmt.all()) as RawPost[];
+  const rows = (options.limit ? stmt.all(options.limit) : stmt.all()) as RawPost[];
   return rows;
 }
 
@@ -442,6 +456,87 @@ export function mediaForPost(db: DatabaseSync, postId: string): Array<Record<str
   return db
     .prepare('SELECT * FROM media WHERE post_id = ? ORDER BY idx ASC')
     .all(postId) as Array<Record<string, unknown>>;
+}
+
+/** Shape of a post as far as the note renderer is concerned. */
+export function kindOf(post: Record<string, unknown>): string {
+  if (post.article_url) return 'article';
+  const refType = (post.ref_type as string | null) ?? null;
+  if (refType === 'retweeted') return 'retweet';
+  if (refType === 'quoted') return 'quote';
+  if (refType === 'replied_to') return 'reply';
+  return 'post';
+}
+
+export type TranslationTarget = {
+  id: string;
+  url: string;
+  handle: string | null;
+  author: string | null;
+  published: string;
+  kind: string;
+  lang: string;
+  note_path: string | null;
+  /** Everything the note body shows in the source language, in reading order. */
+  source: string;
+};
+
+/**
+ * Posts whose language is outside `nativeLangs` and that have not been translated yet.
+ * `zxx`/`und` are X's "no linguistic content" markers, not languages to translate.
+ */
+export function translationTargets(
+  db: DatabaseSync,
+  nativeLangs: string[],
+  limit?: number,
+): TranslationTarget[] {
+  const native = nativeLangs.map((lang) => lang.toLowerCase());
+  const placeholders = native.map(() => '?').join(', ');
+  const rows = db
+    .prepare(
+      `SELECT * FROM posts
+        WHERE translation_text IS NULL
+          AND lang IS NOT NULL
+          AND lang NOT IN ('zxx', 'und')
+          AND lower(lang) NOT IN (${placeholders || "''"})
+        ORDER BY created_at ASC, id ASC${limit ? ' LIMIT ?' : ''}`,
+    )
+    .all(...native, ...(limit ? [limit] : [])) as RawPost[];
+
+  return rows.map((post) => {
+    const kind = kindOf(post);
+    const fullText = String(post.full_text ?? post.text ?? '').trim();
+    const quoted = post.quoted_text ? String(post.quoted_text).trim() : '';
+    const article = post.article_text ? String(post.article_text).trim() : '';
+
+    // Retweets carry the content in the original post; anything else keeps its own text first.
+    const parts: string[] = [];
+    if (kind === 'retweet' && quoted) parts.push(quoted);
+    else {
+      if (fullText) parts.push(fullText);
+      if (quoted) parts.push(quoted);
+    }
+    if (article) parts.push(article);
+
+    return {
+      id: String(post.id),
+      url: String(post.url),
+      handle: post.handle ? String(post.handle) : null,
+      author: post.author_name ? String(post.author_name) : null,
+      published: String(post.created_at ?? '').slice(0, 10),
+      kind,
+      lang: String(post.lang ?? ''),
+      note_path: post.note_path,
+      source: parts.join('\n\n').trim(),
+    };
+  });
+}
+
+/** Store a finished translation and mark the note for re-render. */
+export function setTranslation(db: DatabaseSync, postId: string, lang: string, text: string): void {
+  db.prepare(
+    'UPDATE posts SET translation_lang = ?, translation_text = ?, translated_at = ?, dirty = 1 WHERE id = ?',
+  ).run(lang, text, nowIso(), postId);
 }
 
 export type Stats = {
